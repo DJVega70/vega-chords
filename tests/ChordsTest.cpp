@@ -49,6 +49,14 @@ int main()
                "AI answer parsed: " + juce::String ((int) ideas.size()) + " idea(s)");
         check (ai::normaliseServer ("100.73.136.115:1234/v1/") == "http://100.73.136.115:1234", "AI server address cleaned up");
         check (ai::buildRequest ("gemma", "deep house", 9, 1, true).contains ("json_schema"), "AI request uses structured output");
+        {   // model ignored the JSON format and wrote a markdown list (seen with gemma-4-e4b)
+            const juce::String text = "Here are some soulful ideas in A major:\n\n*   **P1 Sunday Glow:** F#m9, Dmaj9, A9, Emaj7\n*   P2: Dmaj9, A9, Emaj7, F#m9\n"
+                                      "*   P3: F#m9, Dmaj9, Bm7, E9\n*   P4: A9, Dsus4, Dmaj9, E9\n\nA warm Rhodes and a Bass line in E would sound great.";
+            auto t2 = ai::parseIdeas (text);
+            check (t2.size() == 4 && t2[0].name == "P1 Sunday Glow" && t2[1].name == "Idea 2" && t2[3].symbols.joinIntoString (" ") == "A9 Dsus4 Dmaj9 E9",
+                   "AI plain-text list parsed: " + juce::String ((int) t2.size()) + " ideas");
+            check (ai::looksLikeChord ("C#m7b5") && ai::looksLikeChord ("Bbmaj7/D") && ! ai::looksLikeChord ("Bass") && ! ai::looksLikeChord ("Emotional"), "AI strict chord tokens");
+        }
     }
 
     // ---- processor: transport playback

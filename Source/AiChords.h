@@ -89,6 +89,68 @@ inline std::pair<int, int> parseKey (const juce::String& text)
     return { c.root, scale };
 }
 
+/** Strict check for free text: is this whole token a chord symbol (so words like "Bass" or "A" in a sentence don't count)? */
+inline bool looksLikeChord (const juce::String& token)
+{
+    auto t = token.trim().trimCharactersAtStart ("*_`\"'([").trimCharactersAtEnd ("*_`\"'.,;:)]!?");
+    if (t.isEmpty() || juce::String ("ABCDEFG").indexOfChar (t[0]) < 0) return false;
+    int i = 1;
+    if (i < t.length() && (t[i] == '#' || t[i] == 'b' || t[i] == 0x266f || t[i] == 0x266d)) ++i;
+    static const juce::StringArray parts { "maj", "Maj", "min", "dim", "aug", "sus", "add", "alt", "M", "m", "#", "b", "+", "-", "(", ")",
+                                           juce::String::fromUTF8 ("\xc2\xb0"), juce::String::fromUTF8 ("\xc3\xb8"), juce::String::fromUTF8 ("\xce\x94"),
+                                           "0", "1", "2", "3", "4", "5", "6", "7", "8", "9" };
+    while (i < t.length())
+    {
+        if (t[i] == '/')   // slash bass note
+        {
+            if (i + 1 >= t.length() || juce::String ("ABCDEFG").indexOfChar (t[i + 1]) < 0) return false;
+            i += 2; if (i < t.length() && (t[i] == '#' || t[i] == 'b')) ++i;
+            continue;
+        }
+        bool matched = false;
+        for (auto& part : parts) if (t.substring (i).startsWith (part)) { i += part.length(); matched = true; break; }
+        if (! matched) return false;
+    }
+    return true;
+}
+
+/** Fallback when the model ignores the JSON format and writes a list like
+    "* P1 Sunday Glow: Am9, Dm9, G13, Cmaj9" or "1. Am9 - Dm9 - G13 - Cmaj9". */
+inline std::vector<Idea> parseIdeasFromText (juce::String content)
+{
+    if (content.contains ("</think>")) content = content.fromLastOccurrenceOf ("</think>", false, false);
+    std::vector<Idea> out;
+    for (auto line : juce::StringArray::fromLines (content.replace ("\\n", "\n")))
+    {
+        line = line.replace (juce::String::fromUTF8 ("\xe2\x80\xa2"), " ").trim().trimCharactersAtStart ("*-#> \t0123456789.)").trim();
+        if (line.isEmpty()) continue;
+        juce::String name, chordsPart = line;
+        if (line.containsChar (':')) { name = line.upToFirstOccurrenceOf (":", false, false); chordsPart = line.fromFirstOccurrenceOf (":", false, false); }
+        juce::StringArray tokens;
+        tokens.addTokens (chordsPart.replace (juce::String::fromUTF8 ("\xe2\x86\x92"), " ").replace (juce::String::fromUTF8 ("\xe2\x80\x93"), " ")
+                                    .replace (" - ", " ").replace ("|", " ").replace (",", " "), " \t", "");
+        tokens.removeEmptyStrings();
+        Idea idea;
+        int words = 0;
+        for (auto& tk : tokens)
+        {
+            ++words;
+            if (! looksLikeChord (tk)) continue;
+            const auto sym = tk.trimCharactersAtStart ("*_`\"'([").trimCharactersAtEnd ("*_`\"'.,;:)]!?");
+            const auto c = parseChordSymbol (sym);
+            if (c.valid() && (int) idea.chords.size() < kMaxSlotsAi) { idea.chords.push_back (c); idea.symbols.add (sym); }
+        }
+        // a chord line: 3+ chords and mostly chords (skips sentences that happen to contain "A" or "E")
+        if (idea.chords.size() < 3 || idea.chords.size() * 10 < (size_t) words * 6) continue;
+        name = name.removeCharacters ("*_`\"").trim();
+        if (name.length() <= 3) name = "Idea " + juce::String ((int) out.size() + 1);    // "", "P2", "1."
+        idea.name = name;
+        out.push_back (std::move (idea));
+        if (out.size() >= 6) break;
+    }
+    return out;
+}
+
 // ---------------------------------------------------------------- model answers
 /** The text the model wrote, from an OpenAI-style /v1/chat/completions response. */
 inline juce::String extractContent (const juce::String& responseBody)
@@ -103,7 +165,7 @@ inline std::vector<Idea> parseIdeas (juce::String content)
 {
     if (content.contains ("</think>")) content = content.fromLastOccurrenceOf ("</think>", false, false);
     const int a = content.indexOfChar ('{'), b = content.lastIndexOfChar ('}');
-    if (a < 0 || b <= a) return {};
+    if (a < 0 || b <= a) return parseIdeasFromText (content);
     const auto v = juce::JSON::parse (content.substring (a, b + 1));
     std::vector<Idea> out;
     if (auto* arr = v["progressions"].getArray())
@@ -122,6 +184,7 @@ inline std::vector<Idea> parseIdeas (juce::String content)
             if (idea.name.isEmpty()) idea.name = "Idea " + juce::String ((int) out.size() + 1);
             if (idea.chords.size() >= 2) out.push_back (std::move (idea));
         }
+    if (out.empty()) return parseIdeasFromText (content);
     return out;
 }
 
