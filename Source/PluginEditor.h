@@ -10,6 +10,7 @@ public:
     ~VegaChordsEditor() override;
     void paint (juce::Graphics&) override {}
     void resized() override;
+    void showListenPage();
     static constexpr int W = 1300, H = 800;
     class Main;
 private:

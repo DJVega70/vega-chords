@@ -18,6 +18,7 @@ Copy `Vega Productions Chords.vst3` to `C:\Program Files\Common Files\VST3\` (Wi
 - **Performance:** One-Finger mode (white keys = diatonic chords, black keys = colour chords); live chord naming of whatever you play; Detect Key from your playing.
 - **MIDI out:** separate chord and bass channels, host-tempo sync, **drag-and-drop MIDI export** and Save MIDI.
 - **AI Ideas:** describe a vibe ("soulful house, warm & uplifting") and a local AI model running in **LM Studio** answers with 4 progressions; click one to load it (key and rhythm included — ask for "syncopated stabs", "offbeats", "pads" or "arps"). Nothing leaves your network.
+- **Listen:** drop in a loop, stem or vocal, or record yourself humming. It finds the key, tempo, chords and notes, then copies the line it heard or writes a new bass line and melody that fit.
 - **Built-in electric piano** so you hear chords without routing anything; user chord-set presets (`Documents/Vega Productions/Chords Presets`).
 
 ## Using it in FL Studio
@@ -26,6 +27,18 @@ Copy `Vega Productions Chords.vst3` to `C:\Program Files\Common Files\VST3\` (Wi
 3. Or just grab **DRAG MIDI** and drop it in the Playlist or Piano roll.
 
 In Ableton, put it on a MIDI track and set another MIDI track's input to that track ("Post FX").
+
+## Listen: audio to bass line and melody
+![Listen page](docs/listen.png)
+
+1. Click **LISTEN**, then drop a WAV, AIFF, FLAC, OGG or MP3 on the page. Or pick an **INPUT**, press **RECORD**, wait for the one-bar count-in and hum along to the click (headphones keep the click out of the take).
+2. Check **TEMPO** (÷2 and ×2 fix half/double time, or type a number) and **HEARD AS** (single line or full mix).
+3. For **Bass Line** and **Melody** choose *Heard* (the notes in the audio), *Written* (a new part in the chosen style) or *Off*. **NEW IDEA** writes another one, **Busy** adds or removes notes, **Follow Rhythm** borrows the groove it heard.
+4. **PLAY** to preview, **ORIGINAL** to hear the clip underneath, then **DRAG BASS**, **DRAG MELODY** or **DRAG ALL** into FL Studio.
+
+**CHORDS** switches between the chords found in the audio and your own; your own are kept. Written parts follow whichever is active, so changing a chord re-fits them. The parts also play live with the host: bass on *Bass Ch*, melody on *Melody Ch*.
+
+Single notes (bass stems, vocals, leads, humming) come out best. From a full mix, chords and bass are a good guess and the melody is rough, so split it with Vega Stems first. Files over 40 seconds: click the waveform to choose the part to use.
 
 ## AI Ideas (LM Studio)
 1. In LM Studio, load a chat model (e.g. `gemma-4-e4b`) and turn the **Model Server** on.

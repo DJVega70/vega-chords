@@ -49,7 +49,7 @@ std::vector<NoteEvent> vch::renderProgression (const std::vector<std::vector<int
             }
         }
         if (s.bass && si < bassNotes.size() && bassNotes[si] >= 0)
-            ev.push_back ({ start, len * std::max (0.5f, s.gate), bassNotes[si], juce::jlimit (1, 127, s.velocity + 6), s.bassCh });
+            ev.push_back ({ start, len * std::max (0.5f, s.gate), bassNotes[si], juce::jlimit (1, 127, s.velocity + 6), s.bassCh, true });
         start += len;
     }
     std::sort (ev.begin(), ev.end(), [] (const NoteEvent& a, const NoteEvent& b) { return a.beat < b.beat; });
@@ -90,6 +90,18 @@ static juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
     fl ("previewVol", "Sound Level", { -40.0f, 6.0f, 0.1f }, -8.0f, [] (float v, int) { return String (v, 1) + " dB"; });
     cho ("trigger", "Keyboard", StringArray { "Pass-through", "One-Finger Chords" }, 0);
     fl ("tempo", "Internal Tempo", { 60.0f, 180.0f, 0.1f }, 122.0f, [] (float v, int) { return String (v, 1) + " BPM"; });
+    // Listen page (added in 1.1: keep these after the original parameters)
+    cho ("bassLine", "Bass Line", StringArray { "Off", "Heard", "Written" }, 0);
+    cho ("melLine", "Melody Line", StringArray { "Off", "Heard", "Written" }, 0);
+    cho ("bassStyle", "Bass Line Style", lines::lineStyles(), 0);
+    cho ("melStyle", "Melody Style", lines::lineStyles(), 0);
+    auto pct = [] (float v, int) { return String (roundToInt (v)) + "%"; };
+    fl ("bassBusy", "Bass Line Busy", { 0.0f, 100.0f, 0.1f }, 50.0f, pct);
+    fl ("melBusy", "Melody Busy", { 0.0f, 100.0f, 0.1f }, 50.0f, pct);
+    cho ("lineQuant", "Heard Notes Quantize", lines::quantNames(), 2);
+    bo ("lineSnap", "Heard Notes Snap to Key", false);
+    bo ("lineFollow", "Follow Heard Rhythm", false);
+    in ("melodyCh", "Melody MIDI Channel", 1, 16, 3);
     return l;
 }
 
@@ -99,9 +111,10 @@ VegaChordsProcessor::VegaChordsProcessor()
 {
     for (auto& h : inputHist) h.store (0);
     generate (0);
+    seeds = { 1 + rng.nextInt (1 << 20), 1 + rng.nextInt (1 << 20) };
     startTimerHz (20);
 }
-VegaChordsProcessor::~VegaChordsProcessor() { stopTimer(); aiPool.removeAllJobs (true, 3000); }
+VegaChordsProcessor::~VegaChordsProcessor() { stopTimer(); rec.reset(); listenPool.removeAllJobs (true, 10000); aiPool.removeAllJobs (true, 3000); }
 
 void VegaChordsProcessor::askAi (const juce::String& idea, std::function<void (const ai::Result&)> done)
 {
@@ -253,7 +266,7 @@ void VegaChordsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     if (auto* ph = getPlayHead())
         if (auto pos = ph->getPosition())
         {
-            if (auto b = pos->getBpm()) bpm = *b;
+            if (auto b = pos->getBpm()) { bpm = *b; hostBpm.store (bpm); }
             if (auto q = pos->getPpqPosition()) ppq = *q;
             hostPlaying = pos->getIsPlaying();
         }
@@ -262,6 +275,10 @@ void VegaChordsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     const bool running = hostPlaying || internal;
 
     if (builtVersion != editVersion.load() || std::abs (builtBpm - bpm) > 0.5) { builtVersion = editVersion.load(); rebuildEvents (bpm); }
+    {   // pick up new bass line / melody notes without ever waiting for the message thread
+        const juce::SpinLock::ScopedTryLockType tl (sharedLock);
+        if (tl.isLocked() && shared.version != rt.version) std::swap (rt, shared), shared.version = rt.version;
+    }
 
     // ---- MIDI input: one‑finger chords, chord detection, key histogram, pass‑through
     const bool oneFinger = juce::roundToInt (p ("trigger")) == 1;
@@ -330,10 +347,11 @@ void VegaChordsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         const double blockBeats = n / spb;
         const double L = loopBeats;
         double pos = std::fmod (ppq, L); if (pos < 0) pos += L;
-        auto scan = [&] (double from, double to, double sampleBase)
+        auto scan = [&] (const std::vector<NoteEvent>& events, bool skipBass, double from, double to, double sampleBase)
         {
-            for (const auto& e : loopEvents)
+            for (const auto& e : events)
             {
+                if (skipBass && e.isBassNote) continue;
                 if (e.beat < from || e.beat >= to) continue;
                 const juce::int64 at = sampleClock + (juce::int64) std::llround (sampleBase + (e.beat - from) * spb);
                 const juce::int64 offAt = at + (juce::int64) std::llround (e.len * spb);
@@ -341,8 +359,15 @@ void VegaChordsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
                 pending.push_back ({ offAt, e.note, e.ch, false, 0 });
             }
         };
-        if (pos + blockBeats <= L) scan (pos, pos + blockBeats, 0.0);
-        else { scan (pos, L, 0.0); scan (0.0, pos + blockBeats - L, (L - pos) * spb); }
+        auto loop = [&] (const std::vector<NoteEvent>& events, bool skipBass, double length)
+        {
+            double at = std::fmod (ppq, length); if (at < 0) at += length;
+            if (at + blockBeats <= length) scan (events, skipBass, at, at + blockBeats, 0.0);
+            else { scan (events, skipBass, at, length, 0.0); scan (events, skipBass, 0.0, at + blockBeats - length, (length - at) * spb); }
+        };
+        loop (loopEvents, rt.bass, L);
+        if (! rt.events.empty()) loop (rt.events, false, rt.beats);
+        uiBeat.store (ppq);
         int slot = 0; for (int i = 0; i < (int) slotStartBeat.size(); ++i) if (pos >= slotStartBeat[(size_t) i]) slot = i;
         playingSlot.store (slot); uiPpq.store (pos);
         lastPpq = ppq + blockBeats;
@@ -372,6 +397,29 @@ void VegaChordsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         if (m.isNoteOn()) outKeyboard.noteOn (1, m.getNoteNumber(), m.getFloatVelocity());
         else if (m.isNoteOff()) outKeyboard.noteOff (1, m.getNoteNumber(), 0.0f);
     }
+    if (internal && playOriginal.load() && rt.clip != nullptr && std::abs (bpm - rt.bpm) < 0.06)
+    {   // the clip itself, lined up with bar 1
+        const auto& c = *rt.clip; const double loopSec = rt.beats * 60.0 / rt.bpm; const double sec0 = ppq * 60.0 / bpm;
+        for (int i = 0; i < n; ++i)
+        {
+            const double t = (rt.start + std::fmod (sec0 + i / fs, loopSec)) * c.rate; if (t < 0) continue; const auto k = (size_t) t; if (k + 1 >= c.mono.size()) continue;
+            const float fr = (float) (t - (double) k), v = 0.7f * (c.mono[k] * (1 - fr) + c.mono[k + 1] * fr);
+            buffer.addSample (0, i, v); buffer.addSample (1, i, v);
+        }
+    }
+    // ---- count-in + metronome while recording
+    if (const int cr = clickRequest.exchange (0)) clickClock = cr > 0 ? 0 : -1;
+    if (clickClock >= 0)
+    {
+        const double cspb = fs * 60.0 / recBpm; const juce::int64 countIn = (juce::int64) (4 * cspb);
+        for (int i = 0; i < n; ++i, ++clickClock)
+        {
+            if (! clickOn.load() && clickClock >= countIn) continue;
+            const auto beatNo = (juce::int64) ((double) clickClock / cspb); const double t = ((double) clickClock - (double) beatNo * cspb) / fs; if (t > 0.05) continue;
+            const float v = 0.35f * (float) (std::sin (juce::MathConstants<double>::twoPi * (beatNo % 4 == 0 ? 1600.0 : 1100.0) * t) * std::exp (-t * 90.0));
+            buffer.addSample (0, i, v); buffer.addSample (1, i, v);
+        }
+    }
     midi.swapWith (out);
     sampleClock += n;
 }
@@ -392,10 +440,10 @@ void VegaChordsProcessor::renderPreview (juce::AudioBuffer<float>& buf, const ju
                 EpVoice* v = nullptr;
                 for (auto& e : ep) if (! e.on) { v = &e; break; }
                 if (! v) { v = &ep[0]; for (auto& e : ep) if (e.age < v->age) v = &e; }
-                v->on = true; v->releasing = false; v->note = m.getNoteNumber(); v->vel = m.getFloatVelocity(); v->env = 1; v->modEnv = 1; v->phC = v->phM = 0;
+                v->on = true; v->releasing = false; v->note = m.getNoteNumber(); v->ch = m.getChannel(); v->bass = rt.bass && m.getChannel() == juce::roundToInt (p ("bassCh")) && v->note < 60; v->vel = m.getFloatVelocity(); v->env = 1; v->modEnv = 1; v->phC = v->phM = 0;
                 v->inc = 440.0f * std::pow (2.0f, (v->note - 69) / 12.0f) / (float) fs; v->age = ++epAge;
             }
-            else if (m.isNoteOff()) for (auto& e : ep) if (e.on && e.note == m.getNoteNumber() && ! e.releasing) e.releasing = true;
+            else if (m.isNoteOff()) for (auto& e : ep) if (e.on && e.note == m.getNoteNumber() && e.ch == m.getChannel() && ! e.releasing) e.releasing = true;
             ++it;
         }
         float s = 0;
@@ -403,6 +451,13 @@ void VegaChordsProcessor::renderPreview (juce::AudioBuffer<float>& buf, const ju
         {
             if (! v.on) continue;
             v.env *= v.releasing ? rel : decay; v.modEnv *= modDecay;
+            if (v.bass)
+            {   // rounder tone for the bass line so it reads as a bass
+                const float ph = juce::MathConstants<float>::twoPi * v.phC;
+                s += (std::sin (ph) + (0.25f + 0.5f * v.modEnv) * std::sin (2 * ph) + 0.35f * v.modEnv * std::sin (3 * ph)) * 1.3f * v.env * v.vel;
+                v.phC += v.inc; if (v.phC >= 1) v.phC -= 1; if (v.env < 1.0e-4f) v.on = false;
+                continue;
+            }
             const float mod = std::sin (juce::MathConstants<float>::twoPi * v.phM) * (0.6f + 2.4f * v.modEnv * v.vel);
             s += std::sin (juce::MathConstants<float>::twoPi * v.phC + mod) * v.env * v.vel;
             v.phC += v.inc; if (v.phC >= 1) v.phC -= 1;
@@ -414,9 +469,41 @@ void VegaChordsProcessor::renderPreview (juce::AudioBuffer<float>& buf, const ju
     }
 }
 
-void VegaChordsProcessor::timerCallback() {}
+void VegaChordsProcessor::timerCallback() { updateLines(); }
 
 // =====================================================================  MIDI export + presets
+juce::File VegaChordsProcessor::exportLine (int lane, const juce::File& dest) const
+{
+    constexpr int tpq = 960; const double bpm = analysis.ok ? analysis.bpm : projectTempo();
+    juce::MidiFile mf; mf.setTicksPerQuarterNote (tpq);
+    const juce::String what = lane == BassLane ? "Bass Line" : lane == MelodyLane ? "Melody" : "Song Idea";
+    if (lane < 0)
+    {   // chords first, exactly as the main page exports them
+        const auto tmp = exportMidi (juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("vega_chords_part.mid"));
+        juce::MidiFile in; juce::FileInputStream is (tmp); const bool bassOn = laneMode (BassLane) != LaneOff && ! lanes[0].empty();
+        if (is.openedOk() && in.readFrom (is)) for (int t = 1; t < in.getNumTracks(); ++t)
+        {
+            juce::MidiMessageSequence seq; const int bc = juce::roundToInt (p ("bassCh")), cc = juce::roundToInt (p ("midiCh"));
+            for (auto* e : *in.getTrack (t)) if (! (bassOn && bc != cc && e->message.getChannel() == bc)) seq.addEvent (e->message);
+            if (seq.getNumEvents() > 1) { seq.addEvent (juce::MidiMessage::textMetaEvent (3, t == 1 ? "Chords" : "Bass Note"), 0); mf.addTrack (seq); }
+        }
+    }
+    for (int l = 0; l < 2; ++l)
+    {
+        if (lane >= 0 ? l != lane : laneMode (l) == LaneOff) continue;
+        juce::MidiMessageSequence seq; seq.addEvent (juce::MidiMessage::textMetaEvent (3, l == BassLane ? "Bass Line" : "Melody"), 0);
+        const int ch = juce::roundToInt (p (l == BassLane ? "bassCh" : "melodyCh"));
+        for (auto& n : lanes[(size_t) l]) { seq.addEvent (juce::MidiMessage::noteOn (ch, n.pitch, (juce::uint8) n.vel), std::round (n.beat * tpq)); seq.addEvent (juce::MidiMessage::noteOff (ch, n.pitch), std::round ((n.beat + n.len) * tpq)); }
+        seq.updateMatchedPairs(); mf.addTrack (seq);
+    }
+    juce::MidiFile outFile; outFile.setTicksPerQuarterNote (tpq); juce::MidiMessageSequence meta; meta.addEvent (juce::MidiMessage::tempoMetaEvent ((int) (60000000.0 / bpm)), 0); outFile.addTrack (meta);
+    for (int t = 0; t < mf.getNumTracks(); ++t) outFile.addTrack (*mf.getTrack (t));
+    const auto file = dest != juce::File() ? dest : juce::File::getSpecialLocation (juce::File::tempDirectory)
+        .getChildFile (juce::File::createLegalFileName ("Vega " + what + " - " + keyNames()[key()] + " " + scaleNames()[scale()] + " " + juce::String (juce::roundToInt (bpm)) + " BPM") + ".mid");
+    file.deleteFile(); if (auto os = file.createOutputStream()) outFile.writeTo (*os);
+    return file;
+}
+
 juce::File VegaChordsProcessor::exportMidi (const juce::File& dest) const
 {
     const double bpm = 120.0;
@@ -458,9 +545,8 @@ juce::File VegaChordsProcessor::presetFolder()
     d.createDirectory(); return d;
 }
 
-void VegaChordsProcessor::getStateInformation (juce::MemoryBlock& d)
+juce::ValueTree VegaChordsProcessor::progressionTree() const
 {
-    auto st = apvts.copyState();
     juce::ValueTree prog ("Progression"); prog.setProperty ("count", numSlots.load(), nullptr);
     for (int i = 0; i < kMaxSlots; ++i)
     {
@@ -469,8 +555,31 @@ void VegaChordsProcessor::getStateInformation (juce::MemoryBlock& d)
         s.setProperty ("beats", slots[(size_t) i].beats.load(), nullptr); s.setProperty ("label", slots[(size_t) i].label, nullptr);
         prog.appendChild (s, nullptr);
     }
+    prog.setProperty ("key", key(), nullptr); prog.setProperty ("scale", scale(), nullptr);
+    return prog;
+}
+void VegaChordsProcessor::restoreProgression (const juce::ValueTree& prog)
+{
+    numSlots.store (juce::jlimit (0, kMaxSlots, (int) prog.getProperty ("count", 4)));
+    for (int i = 0; i < kMaxSlots && i < prog.getNumChildren(); ++i)
+    {
+        auto s = prog.getChild (i);
+        slots[(size_t) i].root.store (s.getProperty ("root", -1)); slots[(size_t) i].quality.store (s.getProperty ("q", 0));
+        slots[(size_t) i].beats.store (s.getProperty ("beats", 4)); slots[(size_t) i].label = s.getProperty ("label").toString();
+    }
+    touch();
+}
+
+void VegaChordsProcessor::getStateInformation (juce::MemoryBlock& d)
+{
+    auto st = apvts.copyState();
+    const auto prog = progressionTree();
     st.removeChild (st.getChildWithName ("Progression"), nullptr);
     st.appendChild (prog, nullptr);
+    for (auto* old : { "Listen", "MyChords" }) st.removeChild (st.getChildWithName (old), nullptr);
+    if (auto lt = listenTree(); lt.isValid()) st.appendChild (lt, nullptr);
+    if (heardChordsOn && myChords.isValid()) { juce::ValueTree mc ("MyChords"); mc.appendChild (myChords.createCopy(), nullptr); st.appendChild (mc, nullptr); }
+    st.setProperty ("bassSeed", seeds[0], nullptr); st.setProperty ("melSeed", seeds[1], nullptr);
     st.setProperty ("uiScale", (double) uiScale.load(), nullptr);
     if (auto x = st.createXml()) copyXmlToBinary (*x, d);
 }
@@ -480,17 +589,10 @@ void VegaChordsProcessor::setStateInformation (const void* data, int size)
         if (x->hasTagName (apvts.state.getType()))
         {
             auto st = juce::ValueTree::fromXml (*x);
-            if (auto prog = st.getChildWithName ("Progression"); prog.isValid())
-            {
-                numSlots.store (juce::jlimit (0, kMaxSlots, (int) prog.getProperty ("count", 4)));
-                for (int i = 0; i < kMaxSlots && i < prog.getNumChildren(); ++i)
-                {
-                    auto s = prog.getChild (i);
-                    slots[(size_t) i].root.store (s.getProperty ("root", -1)); slots[(size_t) i].quality.store (s.getProperty ("q", 0));
-                    slots[(size_t) i].beats.store (s.getProperty ("beats", 4)); slots[(size_t) i].label = s.getProperty ("label").toString();
-                }
-                touch();
-            }
+            if (auto prog = st.getChildWithName ("Progression"); prog.isValid()) restoreProgression (prog);
+            const auto mc = st.getChildWithName ("MyChords"); myChords = mc.isValid() ? mc.getChild (0).createCopy() : juce::ValueTree(); heardChordsOn = myChords.isValid();
+            restoreListen (st.getChildWithName ("Listen"));
+            seeds = { (juce::int64) st.getProperty ("bassSeed", seeds[0]), (juce::int64) st.getProperty ("melSeed", seeds[1]) };
             uiScale.store ((float) (double) st.getProperty ("uiScale", 0.9));
             apvts.replaceState (st);
         }

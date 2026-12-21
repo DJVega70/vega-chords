@@ -305,6 +305,8 @@ private:
 };
 } // namespace
 
+#include "ListenPage.h"
+
 //==============================================================================
 class VegaChordsEditor::Main : public juce::Component, private juce::ChangeListener
 {
@@ -343,6 +345,9 @@ public:
         btn (saveBtn, "SAVE", [this] { savePreset(); });
         btn (aiBtn, "AI IDEAS", [this] { aiPanel.setVisible (! aiPanel.isVisible()); if (aiPanel.isVisible()) aiPanel.toFront (true); });
         aiBtn.setColour (juce::TextButton::buttonColourId, VegaColours::gold.withAlpha (0.35f));
+        btn (listenBtn, "LISTEN", [this] { listenPage.setVisible (! listenPage.isVisible()); if (listenPage.isVisible()) { aiPanel.setVisible (false); listenPage.toFront (true); } });
+        listenBtn.setColour (juce::TextButton::buttonColourId, VegaColours::accentDim);
+        addChildComponent (listenPage);
         aiPanel.onApplied = [this] { lane.selected = 0; afterChange(); };
         addChildComponent (aiPanel);
         a.addParameterListener ("key", &listener); a.addParameterListener ("scale", &listener); a.addParameterListener ("extension", &listener);
@@ -369,6 +374,7 @@ public:
         if (det != detected) { detected = det; repaint (W - 520, 0, 250, 34); }
         if (! proc.internalPlay.load() && play.getToggleState()) play.setToggleState (false, juce::dontSendNotification);
         aiPanel.tick();
+        listenPage.tick();
     }
 
     void paint (juce::Graphics& g) override
@@ -407,6 +413,8 @@ public:
         int x = 150; for (auto& s : sugg) { s->setBounds (x, 457, 110, 26); x += 116; }
         aiBtn.setBounds (W - 140, 457, 128, 26);
         aiPanel.setBounds ((W - 760) / 2, 150, 760, 480);
+        listenBtn.setBounds (W - 274, 457, 128, 26);
+        listenPage.setBounds (0, 35, W, 637);
         // voicing
         reg.setBounds (12, 518, 90, 46); inversion.setBounds (108, 512, 80, 110); voicingSel.setBounds (196, 518, 110, 46); lead.setBounds (316, 512, 70, 74);
         bass.setBounds (390, 512, 70, 74); bassReg.setBounds (12, 590, 90, 46);
@@ -420,6 +428,7 @@ public:
         keyboard.setBounds (10, 676, W - 20, 92); keyboard.setKeyWidth ((W - 20) / 43.0f);
     }
 
+    void openListen() { listenPage.setVisible (true); listenPage.toFront (false); }
 private:
     void afterChange() { for (auto& p : pads) p->repaint(); lane.repaint(); updateSuggestions(); }
     void updateSuggestions()
@@ -447,6 +456,7 @@ private:
         }
         resized();
         if (aiPanel.isVisible()) aiPanel.toFront (false);
+        if (listenPage.isVisible()) listenPage.toFront (false);
     }
     void detectFromPlaying()
     {
@@ -490,8 +500,9 @@ private:
     vegaui::Choice pattern; vegaui::Knob gate, strum; vegaui::Choice strumDir; vegaui::Knob humanT, humanV, vel, midiCh, bassCh; vegaui::Choice trigger;
     vegaui::Toggle preview; vegaui::Knob previewVol, tempo;
     juce::MidiKeyboardComponent keyboard;
-    juce::TextButton generate, remix, clear, play, saveMidi, detectKey, loadBtn, saveBtn, aiBtn;
+    juce::TextButton generate, remix, clear, play, saveMidi, detectKey, loadBtn, saveBtn, aiBtn, listenBtn;
     AiPanel aiPanel { proc };
+    ListenPage listenPage { proc };
     std::vector<std::unique_ptr<juce::TextButton>> sugg;
     std::unique_ptr<juce::FileChooser> chooser; juce::String detected;
 };
@@ -511,6 +522,7 @@ VegaChordsEditor::VegaChordsEditor (VegaChordsProcessor& p) : AudioProcessorEdit
     startTimerHz (20);
 }
 VegaChordsEditor::~VegaChordsEditor() { stopTimer(); setConstrainer (nullptr); main.reset(); setLookAndFeel (nullptr); }
+void VegaChordsEditor::showListenPage() { main->openListen(); }
 void VegaChordsEditor::timerCallback() { main->refresh(); }
 void VegaChordsEditor::resized()
 {

@@ -1,11 +1,27 @@
 #include "../Source/PluginProcessor.h"
+#include "../Source/PluginEditor.h"
 #include <iostream>
 using namespace vch;
 static int fails = 0;
 static void check (bool ok, const juce::String& m) { std::cout << (ok ? "PASS " : "FAIL ") << m << "\n"; if (! ok) ++fails; }
 static juce::String names (const std::vector<Chord>& cs, int key, int scale) { juce::StringArray a; for (auto& c : cs) a.add (c.name (key, scale)); return a.joinIntoString (" "); }
 
-int main()
+// ---------------------------------------------------------------- made-up audio with known notes
+struct Ev { double beat, len; int pitch; };
+static void addTone (std::vector<float>& b, double fs, double bpm, const Ev& e, float gain, bool voice)
+{
+    const double f = 440.0 * std::pow (2.0, (e.pitch - 69) / 12.0), t0 = e.beat * 60 / bpm, len = e.len * 60 / bpm * 0.95; double ph = 0;
+    for (int i = 0; i < (int) (len * fs); ++i)
+    {
+        const size_t k = (size_t) (t0 * fs) + (size_t) i; if (k >= b.size()) break; const double t = i / fs;
+        ph += juce::MathConstants<double>::twoPi * f * std::pow (2.0, voice ? (0.25 * std::sin (34.5 * t) * std::min (1.0, 4 * t) + 0.15) / 12.0 : 0.0) / fs;
+        const double a = std::min (1.0, t / 0.006) * std::min (1.0, (len - t) / 0.02) * (voice ? 1.0 : std::exp (-t * 1.2));
+        b[k] += gain * (float) (a * (std::sin (ph) + 0.5 * std::sin (2 * ph) + 0.25 * std::sin (3 * ph)));
+    }
+}
+static int matched (const vch::lines::Line& l, const std::vector<Ev>& want) { int h = 0; for (auto& w : want) for (auto& n : l) if (n.pitch == w.pitch && std::abs (n.beat - w.beat) < 0.13) { ++h; break; } return h; }
+
+int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
     // ---- theory
@@ -133,6 +149,82 @@ int main()
                "AI idea loaded: 5 slots, key A minor, syncopated, 50% gate");
     }
     p.setPlayHead (nullptr);
+
+    // ---- Listen: known audio in, right notes out
+    {
+        const double sr = 44100, bpm = 122; std::vector<Ev> bassN, melN; const int roots[] { 33, 38, 29, 28 };
+        for (int b = 0; b < 4; ++b) for (auto [at, len, iv] : { std::tuple { 0.0, 0.7, 0 }, { 0.75, 0.5, 0 }, { 1.5, 0.5, 12 }, { 2.5, 0.5, 7 }, { 3.0, 0.5, 10 } }) bassN.push_back ({ b * 4 + at, len, roots[b] + iv });
+        for (auto e : { Ev { 0.5, 0.5, 64 }, { 1, 0.5, 67 }, { 1.5, 1, 69 }, { 3, 0.5, 67 }, { 4, 1, 62 }, { 5.5, 0.5, 60 }, { 6, 1.5, 57 }, { 8.5, 0.5, 60 }, { 9, 0.5, 62 }, { 9.5, 1.5, 64 }, { 12, 0.5, 60 }, { 12.5, 0.5, 59 }, { 13, 2, 57 } }) melN.push_back (e);
+        const std::vector<float> blank ((size_t) (16 * 60 / bpm * sr), 0.0f);
+        auto bassClip = blank; for (auto& e : bassN) addTone (bassClip, sr, bpm, e, 0.5f, false);
+        auto a = listen::analyse (bassClip, sr, {}); auto l = lines::fromHeard (a, true, 2, false, a.key, a.scale);
+        check (a.ok && a.single && a.lineIsBass && std::abs (a.bpm - 122) < 0.1 && a.bars == 4, "listen: bass stem -> single line, " + juce::String (a.bpm, 1) + " BPM, " + juce::String (a.bars) + " bars");
+        check (matched (l, bassN) == (int) bassN.size() && l.size() == bassN.size(), "listen: bass notes " + juce::String (matched (l, bassN)) + " of " + juce::String ((int) bassN.size()) + " (" + juce::String ((int) l.size()) + " found)");
+        check (a.chords.size() == 4 && a.chords[0].root == 9 && a.chords[1].root == 2 && a.chords[2].root == 5 && a.chords[3].root == 4, "listen: chords under the bass " + names (a.chords, a.key, a.scale));
+
+        auto voice = blank; for (auto& e : melN) addTone (voice, sr, bpm, e, 0.5f, true);
+        listen::Options o; o.recorded = true; o.bpm = bpm; a = listen::analyse (voice, sr, o); l = lines::fromHeard (a, false, 2, false, a.key, a.scale);
+        check (a.ok && a.single && a.key == 9 && a.scale == 1 && matched (l, melN) >= (int) melN.size() - 1, "listen: hummed melody " + juce::String (matched (l, melN)) + " of " + juce::String ((int) melN.size()) + ", key " + keyNames()[a.key] + " " + scaleNames()[a.scale]);
+
+        auto mix = blank; for (auto& e : bassN) addTone (mix, sr, bpm, e, 0.45f, false);
+        const std::vector<int> voicings[] { { 57, 60, 64, 67 }, { 57, 60, 62, 65 }, { 57, 60, 64, 65 }, { 55, 59, 62, 64 } };
+        for (int b = 0; b < 4; ++b) for (double at : { 0.0, 1.5, 2.5 }) for (int n : voicings[b]) addTone (mix, sr, bpm, { b * 4 + at, 1.0, n }, 0.16f, false);
+        juce::Random nz (4); for (int q = 0; q < 16; ++q) for (int i = 0; i < 4000; ++i) { const size_t k = (size_t) ((q + 0.5) * 60 / bpm * sr) + (size_t) i; if (k < mix.size()) mix[k] += 0.12f * (nz.nextFloat() - 0.5f) * std::exp (-(float) i / 900.0f); }
+        o = {}; o.source = listen::FullMix; a = listen::analyse (mix, sr, o); l = lines::fromHeard (a, true, 2, false, a.key, a.scale);
+        bool right = a.ok && a.key == 9 && a.scale == 1; int at = 0; for (size_t i = 0; i < a.chords.size(); ++i) { static const int want[] { 9, 2, 5, 4 }; if (at % 4 == 0 && at < 16) right &= a.chords[i].root == want[at / 4]; at += a.beats[i]; }
+        check (right, "listen: full mix chords " + names (a.chords, a.key, a.scale)); check (matched (l, bassN) >= (int) bassN.size() - 2, "listen: bass inside the mix " + juce::String (matched (l, bassN)) + " of " + juce::String ((int) bassN.size()));
+        check (! listen::analyse (blank, sr, {}).ok && listen::analyse (blank, sr, {}).error.isNotEmpty() && ! listen::analyse ({}, sr, {}).ok, "listen: silence and empty clips give a message, not notes");
+        check (listen::tempoFromName ("Rhodes_124bpm_Am.wav") == 124 && listen::tempoFromName ("bass 122.5 BPM.wav") == 122.5 && listen::tempoFromName ("take 3.wav") == 0, "listen: tempo from file name");
+
+        // ---- through the plugin: file in, lanes on, playback, export, save
+        { juce::MidiBuffer m; m.addEvent (juce::MidiMessage::noteOff (1, 62), 0); p.processBlock (buf, m); } set ("trigger", 0);
+        const auto wav = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("vega_listen_test.wav"); wav.deleteFile();
+        { std::unique_ptr<juce::AudioFormatWriter> w (juce::WavAudioFormat().createWriterFor (new juce::FileOutputStream (wav), sr, 1, 16, {}, 0)); juce::AudioBuffer<float> bb (1, (int) bassClip.size()); bb.copyFrom (0, 0, bassClip.data(), (int) bassClip.size()); w->writeFromAudioSampleBuffer (bb, 0, bb.getNumSamples()); }
+        auto pump = [&] { for (int i = 0; i < 400 && p.listening(); ++i) juce::MessageManager::getInstance()->runDispatchLoopUntil (25); };
+        const auto before = p.getSlot (2).name (p.key(), p.scale()); p.listenToFile (wav); pump(); p.updateLines();
+        check (p.heard().ok && p.usingHeardChords() && p.getSlot (0).root == 9 && p.laneMode (0) == 1 && p.laneMode (1) == 2, "listen in plugin: " + p.listenMessage);
+        check (matched (p.laneNotes (0), bassN) == (int) bassN.size() && ! p.laneNotes (1).empty(), "lanes: heard bass " + juce::String ((int) p.laneNotes (0).size()) + " notes, written melody " + juce::String ((int) p.laneNotes (1).size()) + " notes");
+        p.internalPlay.store (true); int onB = 0, onM = 0, offAll = 0, onAll = 0; const int loops = (int) (2 * 16 * 60 / bpm * fs / blk);
+        for (int i = 0; i <= loops; ++i) { if (i == loops) p.internalPlay.store (false); juce::MidiBuffer m; p.processBlock (buf, m); for (const auto meta : m) { const auto msg = meta.getMessage(); if (msg.isNoteOn()) { ++onAll; if (msg.getChannel() == 2) ++onB; if (msg.getChannel() == 3) ++onM; } if (msg.isNoteOff()) ++offAll; } for (int k = 0; k < blk; ++k) finite &= std::isfinite (buf.getSample (0, k)); }
+        check (onB == 2 * (int) p.laneNotes (0).size() && onM == 2 * (int) p.laneNotes (1).size() && onAll == offAll && finite, "lanes play twice in 2 loops: bass " + juce::String (onB) + ", melody " + juce::String (onM) + ", every note released");
+        for (int ln : { 0, 1, -1 })
+        {
+            auto f = p.exportLine (ln, juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("vega_line_test.mid")); juce::MidiFile mf; juce::FileInputStream in (f); const bool rd = mf.readFrom (in); std::map<int, int> per;
+            for (int t = 0; t < mf.getNumTracks(); ++t) for (auto* e : *mf.getTrack (t)) if (e->message.isNoteOn()) ++per[e->message.getChannel()];
+            const int nb = (int) p.laneNotes (0).size(), nm = (int) p.laneNotes (1).size();
+            check (rd && (ln == 0 ? per[2] == nb && per[3] == 0 : ln == 1 ? per[3] == nm && per[2] == 0 : per[2] == nb && per[3] == nm && per[1] > 0), juce::String ("line MIDI export ") + (ln == 0 ? "bass" : ln == 1 ? "melody" : "all parts"));
+        }
+        juce::MemoryBlock st; p.getStateInformation (st); std::unique_ptr<juce::AudioProcessor> b2 (createPluginFilter()); auto& p2 = dynamic_cast<VegaChordsProcessor&> (*b2); p2.setStateInformation (st.getData(), (int) st.getSize()); p2.updateLines();
+        auto same = [] (const lines::Line& x, const lines::Line& y) { if (x.size() != y.size()) return false; for (size_t i = 0; i < x.size(); ++i) if (x[i].pitch != y[i].pitch || std::abs (x[i].beat - y[i].beat) > 0.01) return false; return true; };
+        check (same (p.laneNotes (0), p2.laneNotes (0)) && same (p.laneNotes (1), p2.laneNotes (1)), "both lines come back with the project");
+        p2.useHeardChords (false); check (p2.numSlots.load() == 5 && p2.getSlot (2).name (p2.key(), p2.scale()) == before, "MY CHORDS brings back " + before);
+        if (argc > 1)
+        {   // screenshots: main page, empty Listen page, Listen page with a clip
+            auto shot = [&] (VegaChordsProcessor& pr, const char* name, bool page) { pr.uiScale.store (1.0f); std::unique_ptr<juce::AudioProcessorEditor> ed (pr.createEditor()); if (page) dynamic_cast<VegaChordsEditor*> (ed.get())->showListenPage(); ed->setVisible (true); juce::MessageManager::getInstance()->runDispatchLoopUntil (200); auto img = ed->createComponentSnapshot (ed->getLocalBounds()); auto f = juce::File (argv[1]).getChildFile (name); f.deleteFile(); juce::FileOutputStream os (f); juce::PNGImageFormat().writeImageToStream (img, os); };
+            shot (p, "main.png", false); shot (p, "listen.png", true); std::unique_ptr<juce::AudioProcessor> b3 (createPluginFilter()); shot (dynamic_cast<VegaChordsProcessor&> (*b3), "listen_empty.png", true);
+        }
+        wav.deleteFile();
+    }
+    // ---- the writer stays in range, in time, and lands on the chords
+    {
+        int badRange = 0, overlaps = 0, off = 0, strong = 0, empty = 0;
+        for (int st = 0; st < lines::lineStyles().size(); ++st) for (int seed = 1; seed <= 60; ++seed)
+        {
+            lines::Settings s; s.style = st; s.seed = seed; s.key = seed % 12; s.scale = seed % 8; s.busy = (seed % 5) * 0.25f; for (auto& c : templates (seed % 6)[0]) { s.chords.push_back (parseNumeral (c, s.key)); s.beats.push_back (seed % 3 == 0 ? 2 : 4); }
+            for (int m = 0; m < 2; ++m)
+            {
+                const auto l = m ? lines::writeMelody (s) : lines::writeBass (s); if (l.empty()) ++empty;
+                for (size_t i = 0; i < l.size(); ++i)
+                {
+                    if (m ? (l[i].pitch < 55 || l[i].pitch > 90) : (l[i].pitch < 26 || l[i].pitch > 53)) ++badRange;
+                    if (l[i].len <= 0 || l[i].beat + l[i].len > s.totalBeats() + 1e-6 || (i + 1 < l.size() && l[i].beat + l[i].len > l[i + 1].beat + 1e-6)) ++overlaps;
+                    if (m && l[i].len > 0.7) { ++strong; const auto& c = s.chords[(size_t) s.chordAt (l[i].beat)]; bool in = false; for (int iv : intervals (c.quality)) in |= lines::pc (c.root + iv) == lines::pc (l[i].pitch); if (! in) ++off; }
+                }
+            }
+        }
+        check (badRange == 0 && overlaps == 0 && empty == 0, "writer: 720 lines, out of range " + juce::String (badRange) + ", overlaps " + juce::String (overlaps) + ", empty " + juce::String (empty));
+        check (off * 10 < strong, "writer: long melody notes on chord tones, " + juce::String (strong - off) + " of " + juce::String (strong));
+    }
     std::cout << (fails == 0 ? "ALL PASSED" : "FAILURES: " + std::to_string (fails)) << std::endl;
     return fails;
 }
