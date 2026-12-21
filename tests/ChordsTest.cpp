@@ -34,6 +34,23 @@ int main()
     }
     { auto v = voiceRaw ({ 0, Maj7, {} }, 60, 0, Drop2); check (v == std::vector<int> { 55, 60, 64, 71 }, "Cmaj7 drop-2 voicing G3 C4 E4 B4"); }
 
+    // ---- AI ideas: reading chord symbols and model answers
+    {
+        auto nm = [] (const char* s) { return ai::parseChordSymbol (s).name (0, 0); };
+        check (nm ("Am9") == "Am9" && nm ("Dm7") == "Dm7" && nm ("G13") == "G13" && nm ("Cmaj9") == "Cmaj9", "AI symbols: Am9 Dm7 G13 Cmaj9");
+        check (nm ("F#m7b5") == "F#m7b5" && nm ("Bbmaj7/D") == "Bbmaj7" && nm ("C-7") == "Cm7" && nm ("EM7") == "Emaj7", "AI symbols: F#m7b5, slash chord, C-7, EM7");
+        check (nm ("Am(add9)") == "Am(add9)" && nm ("G7sus4") == "G7sus4" && nm ("E7#9") == "E7" && nm ("Fmaj13") == "Fmaj9", "AI symbols: add9, 7sus4, nearest for E7#9 / Fmaj13");
+        check (! ai::parseChordSymbol ("H7").valid() && ! ai::parseChordSymbol ("").valid(), "AI symbols: junk rejected");
+        auto [k, sc] = ai::parseKey ("F# minor"); check (k == 6 && sc == 1, "AI key: F# minor");
+        auto [k2, sc2] = ai::parseKey ("Eb Dorian"); check (k2 == 3 && sc2 == 2, "AI key: Eb Dorian");
+        const juce::String body = R"({"choices":[{"message":{"role":"assistant","content":"<think>{maybe}</think>```json\n{\"progressions\":[{\"name\":\"Sunday Glow\",\"key\":\"A minor\",\"chords\":[\"Am9\",\"Dm9\",\"G13\",\"Cmaj9\"]},{\"name\":\"Too short\",\"key\":\"C major\",\"chords\":[\"C\"]}]}\n```"}}]})";
+        auto ideas = ai::parseIdeas (ai::extractContent (body));
+        check (ideas.size() == 1 && ideas[0].name == "Sunday Glow" && ideas[0].chords.size() == 4 && ideas[0].key == 9 && ideas[0].scale == 1,
+               "AI answer parsed: " + juce::String ((int) ideas.size()) + " idea(s)");
+        check (ai::normaliseServer ("100.73.136.115:1234/v1/") == "http://100.73.136.115:1234", "AI server address cleaned up");
+        check (ai::buildRequest ("gemma", "deep house", 9, 1, true).contains ("json_schema"), "AI request uses structured output");
+    }
+
     // ---- processor: transport playback
     std::unique_ptr<juce::AudioProcessor> base (createPluginFilter());
     auto& p = dynamic_cast<VegaChordsProcessor&> (*base);
@@ -88,6 +105,13 @@ int main()
         juce::MidiFile mf; juce::FileInputStream in (f); const bool ok = mf.readFrom (in);
         int n = 0; for (int t = 0; t < mf.getNumTracks(); ++t) for (auto* e : *mf.getTrack (t)) if (e->message.isNoteOn()) ++n;
         check (ok && n == 12, "MIDI export: " + juce::String (n) + " notes for one loop (want 12)");
+    }
+    // ---- AI idea loads into the progression
+    {
+        ai::Idea idea; idea.name = "t"; idea.key = 9; idea.scale = 1;
+        for (auto* c : { "Am9", "Dm9", "G13", "Cmaj9", "Fmaj7" }) idea.chords.push_back (ai::parseChordSymbol (c));
+        p.applyIdea (idea);
+        check (p.numSlots.load() == 5 && p.getSlot (2).name (9, 1) == "G13" && p.key() == 9 && p.scale() == 1, "AI idea loaded: 5 slots, key A minor");
     }
     p.setPlayHead (nullptr);
     std::cout << (fails == 0 ? "ALL PASSED" : "FAILURES: " + std::to_string (fails)) << std::endl;

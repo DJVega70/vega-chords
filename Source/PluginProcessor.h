@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "ChordTheory.h"
+#include "AiChords.h"
 
 namespace vch
 {
@@ -67,6 +68,13 @@ public:
     bool savePreset (const juce::File& f);
     bool loadPreset (const juce::File& f);
 
+    // ---- AI Ideas (local LLM via LM Studio)
+    juce::String aiServer() const { return apvts.state.getProperty ("aiServer", vch::ai::defaultServer()).toString(); }
+    void setAiServer (const juce::String& s) { apvts.state.setProperty ("aiServer", s, nullptr); }
+    /** Runs on a background thread; `done` is called on the message thread. */
+    void askAi (const juce::String& idea, std::function<void (const vch::ai::Result&)> done);
+    void applyIdea (const vch::ai::Idea& idea);
+
     std::atomic<bool> internalPlay { false };
     std::atomic<int> playingSlot { -1 };
     std::atomic<double> uiPpq { 0 };
@@ -102,5 +110,6 @@ private:
     struct EpVoice { bool on = false; int note = 0; float vel = 0, phC = 0, phM = 0, env = 0, modEnv = 0, inc = 0; bool releasing = false; juce::int64 age = 0; };
     std::array<EpVoice, 24> ep; juce::int64 epAge = 0;
     juce::Random rng;
+    juce::ThreadPool aiPool { 1 };
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (VegaChordsProcessor)
 };

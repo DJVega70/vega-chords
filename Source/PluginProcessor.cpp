@@ -101,7 +101,32 @@ VegaChordsProcessor::VegaChordsProcessor()
     generate (0);
     startTimerHz (20);
 }
-VegaChordsProcessor::~VegaChordsProcessor() { stopTimer(); }
+VegaChordsProcessor::~VegaChordsProcessor() { stopTimer(); aiPool.removeAllJobs (true, 3000); }
+
+void VegaChordsProcessor::askAi (const juce::String& idea, std::function<void (const ai::Result&)> done)
+{
+    const auto server = aiServer(); const int k = key(), sc = scale();
+    aiPool.addJob ([server, idea, k, sc, done]
+    {
+        auto r = ai::askForIdeas (server, idea, k, sc);
+        juce::MessageManager::callAsync ([r = std::move (r), done] { if (done) done (r); });
+    });
+}
+
+void VegaChordsProcessor::applyIdea (const ai::Idea& idea)
+{
+    if (idea.chords.empty()) return;
+    if (idea.key >= 0)
+        if (auto* kp = apvts.getParameter ("key")) kp->setValueNotifyingHost (kp->convertTo0to1 ((float) idea.key));
+    if (idea.scale >= 0)
+        if (auto* sp = apvts.getParameter ("scale")) sp->setValueNotifyingHost (sp->convertTo0to1 ((float) idea.scale));
+    const int n = std::min ((int) idea.chords.size(), kMaxSlots);
+    const int beats = n > 8 ? 2 : 4;
+    for (int i = 0; i < kMaxSlots; ++i) slots[(size_t) i].root.store (-1);
+    for (int i = 0; i < n; ++i) setSlot (i, idea.chords[(size_t) i], beats);
+    numSlots.store (n);
+    touch();
+}
 
 void VegaChordsProcessor::setSlot (int i, const Chord& c, int beats)
 {

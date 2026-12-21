@@ -182,6 +182,126 @@ public:
 private:
     VegaChordsProcessor& proc; bool dragging = false;
 };
+
+//==============================================================================
+// AI IDEAS: describe a vibe, a local LLM (LM Studio) answers with progressions
+class AiPanel : public juce::Component
+{
+public:
+    explicit AiPanel (VegaChordsProcessor& p) : proc (p)
+    {
+        auto styleEditor = [] (juce::TextEditor& t, float size)
+        {
+            t.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff0e0e0e));
+            t.setColour (juce::TextEditor::textColourId, VegaColours::text);
+            t.setColour (juce::TextEditor::outlineColourId, VegaColours::line);
+            t.setColour (juce::TextEditor::focusedOutlineColourId, VegaColours::accent);
+            t.setColour (juce::TextEditor::highlightColourId, VegaColours::accent.withAlpha (0.3f));
+            t.setFont (VegaFonts::ui (size)); t.setIndents (8, 6);
+        };
+        styleEditor (prompt, 14.0f); styleEditor (server, 12.0f);
+        prompt.setTextToShowWhenEmpty ("Describe the vibe, e.g. \"soulful house, warm Rhodes, Sunday morning\"", VegaColours::textDim);
+        prompt.onReturnKey = [this] { ask(); };
+        server.setText (proc.aiServer(), false);
+        server.onTextChange = [this] { proc.setAiServer (server.getText().trim()); };
+        addAndMakeVisible (prompt); addAndMakeVisible (server);
+
+        askBtn.setButtonText ("ASK AI"); askBtn.onClick = [this] { ask(); };
+        askBtn.setColour (juce::TextButton::buttonColourId, VegaColours::accentDim);
+        closeBtn.setButtonText ("CLOSE"); closeBtn.onClick = [this] { setVisible (false); };
+        addAndMakeVisible (askBtn); addAndMakeVisible (closeBtn);
+        for (const char* v : { "Soulful house, warm & uplifting", "Deep house, dark & hypnotic", "Neo-soul, jazzy Sunday morning", "Gospel house, big church chords" })
+        {
+            auto b = std::make_unique<juce::TextButton> (v);
+            b->onClick = [this, v] { prompt.setText (v, false); ask(); };
+            addAndMakeVisible (*b); chips.push_back (std::move (b));
+        }
+        status = "Uses the AI model running in LM Studio. On the X1 Pro keep localhost:1234, on another PC use the X1 Pro's Tailscale address.";
+    }
+    std::function<void()> onApplied;
+
+    void paint (juce::Graphics& g) override
+    {
+        auto b = getLocalBounds().toFloat();
+        g.setColour (juce::Colours::black.withAlpha (0.55f)); g.fillRoundedRectangle (b.translated (0, 4), 8.0f);
+        g.setColour (juce::Colour (0xfa171717)); g.fillRoundedRectangle (b.reduced (1.0f), 8.0f);
+        g.setColour (VegaColours::accent.withAlpha (0.7f)); g.drawRoundedRectangle (b.reduced (1.0f), 8.0f, 1.5f);
+        g.setColour (VegaColours::accent); g.setFont (VegaFonts::ui (15.0f, true));
+        g.drawText ("AI CHORD IDEAS", 18, 12, 300, 22, juce::Justification::left);
+        g.setColour (VegaColours::textDim); g.setFont (VegaFonts::ui (10.0f, true));
+        g.drawText ("LM STUDIO SERVER", getWidth() - 330, 14, 120, 18, juce::Justification::right);
+        g.drawText (busy ? "THINKING..." : "IDEAS", 18, 132, 200, 14, juce::Justification::left);
+        g.setColour (error ? VegaColours::gold : VegaColours::textDim); g.setFont (VegaFonts::ui (11.5f));
+        g.drawFittedText (status, 18, getHeight() - 44, getWidth() - 130, 34, juce::Justification::centredLeft, 2);
+        if (busy)
+        {   // simple activity dots
+            const int phase = (int) (juce::Time::getMillisecondCounter() / 250) % 4;
+            for (int i = 0; i < 3; ++i) { g.setColour (VegaColours::accent.withAlpha (i < phase ? 1.0f : 0.25f)); g.fillEllipse (90.0f + i * 12.0f, 136.0f, 7.0f, 7.0f); }
+        }
+    }
+
+    void resized() override
+    {
+        const int w = getWidth();
+        server.setBounds (w - 204, 12, 186, 24);
+        prompt.setBounds (18, 44, w - 140, 34);
+        askBtn.setBounds (w - 114, 44, 96, 34);
+        int x = 18; const int cw = (w - 36 - 3 * 8) / 4;
+        for (auto& c : chips) { c->setBounds (x, 88, cw, 26); x += cw + 8; }
+        int y = 152;
+        for (auto& r : rows) { r->setBounds (18, y, w - 36, 40); y += 46; }
+        closeBtn.setBounds (w - 100, getHeight() - 38, 82, 26);
+    }
+
+    void tick() { if (busy) repaint (80, 130, 60, 20); }
+
+private:
+    void ask()
+    {
+        if (busy) return;
+        busy = true; error = false; askBtn.setEnabled (false);
+        for (auto& c : chips) c->setEnabled (false);
+        status = "Asking " + vch::ai::normaliseServer (proc.aiServer()) + " ... small models take a few seconds.";
+        rows.clear(); repaint();
+        juce::Component::SafePointer<AiPanel> safe (this);
+        proc.askAi (prompt.getText(), [safe] (const vch::ai::Result& r) { if (safe != nullptr) safe->show (r); });
+    }
+    void show (const vch::ai::Result& r)
+    {
+        busy = false; askBtn.setEnabled (true);
+        for (auto& c : chips) c->setEnabled (true);
+        ideas = r.ideas; rows.clear();
+        error = r.error.isNotEmpty();
+        status = error ? r.error : "Click an idea to load it into the progression, then PLAY or DRAG MIDI. Ask again for new ideas.";
+        for (size_t i = 0; i < ideas.size() && i < 6; ++i)
+        {
+            const auto& idea = ideas[i];
+            juce::String txt = idea.name.toUpperCase();
+            if (idea.key >= 0) txt << "   (" << keyNames()[idea.key] << " " << scaleNames()[juce::jlimit (0, scaleNames().size() - 1, std::max (0, idea.scale))] << ")";
+            txt << "      " << idea.symbols.joinIntoString (juce::String::fromUTF8 ("  \xc2\xb7  "));
+            auto b = std::make_unique<juce::TextButton> (txt);
+            b->setColour (juce::TextButton::buttonColourId, juce::Colour (0xff202020));
+            b->onClick = [this, i]
+            {
+                if (i >= ideas.size()) return;
+                proc.applyIdea (ideas[i]);
+                proc.audition (ideas[i].chords.front());
+                status = "Loaded \"" + ideas[i].name + "\". Press PLAY to hear it or DRAG MIDI into FL Studio.";
+                error = false; repaint();
+                if (onApplied) onApplied();
+            };
+            addAndMakeVisible (*b); rows.push_back (std::move (b));
+        }
+        resized(); repaint();
+    }
+
+    VegaChordsProcessor& proc;
+    juce::TextEditor prompt, server;
+    juce::TextButton askBtn, closeBtn;
+    std::vector<std::unique_ptr<juce::TextButton>> chips, rows;
+    std::vector<vch::ai::Idea> ideas;
+    juce::String status; bool busy = false, error = false;
+};
 } // namespace
 
 //==============================================================================
@@ -220,6 +340,10 @@ public:
         btn (detectKey, "DETECT KEY", [this] { detectFromPlaying(); });
         btn (loadBtn, "LOAD", [this] { loadPreset(); });
         btn (saveBtn, "SAVE", [this] { savePreset(); });
+        btn (aiBtn, "AI IDEAS", [this] { aiPanel.setVisible (! aiPanel.isVisible()); if (aiPanel.isVisible()) aiPanel.toFront (true); });
+        aiBtn.setColour (juce::TextButton::buttonColourId, VegaColours::gold.withAlpha (0.35f));
+        aiPanel.onApplied = [this] { lane.selected = 0; afterChange(); };
+        addChildComponent (aiPanel);
         a.addParameterListener ("key", &listener); a.addParameterListener ("scale", &listener); a.addParameterListener ("extension", &listener);
         {
             juce::Component::SafePointer<Main> safe (this);
@@ -243,6 +367,7 @@ public:
         const juce::String det = r >= 0 ? Chord { r, proc.detectedQuality.load(), {} }.name (proc.key(), proc.scale()) : juce::String();
         if (det != detected) { detected = det; repaint (W - 520, 0, 250, 34); }
         if (! proc.internalPlay.load() && play.getToggleState()) play.setToggleState (false, juce::dontSendNotification);
+        aiPanel.tick();
     }
 
     void paint (juce::Graphics& g) override
@@ -279,6 +404,8 @@ public:
         for (int i = 0; i < 14; ++i) pads[(size_t) i]->setBounds (12 + (i % 7) * pw, i < 7 ? 132 : 222, pw, 76);
         lane.setBounds (10, 320, W - 20, 136);
         int x = 150; for (auto& s : sugg) { s->setBounds (x, 457, 110, 26); x += 116; }
+        aiBtn.setBounds (W - 140, 457, 128, 26);
+        aiPanel.setBounds ((W - 760) / 2, 150, 760, 480);
         // voicing
         reg.setBounds (12, 518, 90, 46); inversion.setBounds (108, 512, 80, 110); voicingSel.setBounds (196, 518, 110, 46); lead.setBounds (316, 512, 70, 74);
         bass.setBounds (390, 512, 70, 74); bassReg.setBounds (12, 590, 90, 46);
@@ -318,6 +445,7 @@ private:
                 }
         }
         resized();
+        if (aiPanel.isVisible()) aiPanel.toFront (false);
     }
     void detectFromPlaying()
     {
@@ -361,7 +489,8 @@ private:
     vegaui::Choice pattern; vegaui::Knob gate, strum; vegaui::Choice strumDir; vegaui::Knob humanT, humanV, vel, midiCh, bassCh; vegaui::Choice trigger;
     vegaui::Toggle preview; vegaui::Knob previewVol, tempo;
     juce::MidiKeyboardComponent keyboard;
-    juce::TextButton generate, remix, clear, play, saveMidi, detectKey, loadBtn, saveBtn;
+    juce::TextButton generate, remix, clear, play, saveMidi, detectKey, loadBtn, saveBtn, aiBtn;
+    AiPanel aiPanel { proc };
     std::vector<std::unique_ptr<juce::TextButton>> sugg;
     std::unique_ptr<juce::FileChooser> chooser; juce::String detected;
 };

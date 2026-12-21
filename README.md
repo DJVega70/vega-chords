@@ -17,6 +17,7 @@ Copy `Vega Productions Chords.vst3` to `C:\Program Files\Common Files\VST3\` (Wi
 - **Rhythm & feel:** sustain, house offbeats, syncopated 3-3-2, stabs and arpeggio patterns; gate, strum (up/down/alternate), humanized timing and velocity.
 - **Performance:** One-Finger mode (white keys = diatonic chords, black keys = colour chords); live chord naming of whatever you play; Detect Key from your playing.
 - **MIDI out:** separate chord and bass channels, host-tempo sync, **drag-and-drop MIDI export** and Save MIDI.
+- **AI Ideas:** describe a vibe ("soulful house, warm & uplifting") and a local AI model running in **LM Studio** answers with 4 progressions; click one to load it (key included). Nothing leaves your network.
 - **Built-in electric piano** so you hear chords without routing anything; user chord-set presets (`Documents/Vega Productions/Chords Presets`).
 
 ## Using it in FL Studio
@@ -25,6 +26,13 @@ Copy `Vega Productions Chords.vst3` to `C:\Program Files\Common Files\VST3\` (Wi
 3. Or just grab **DRAG MIDI** and drop it in the Playlist or Piano roll.
 
 In Ableton, put it on a MIDI track and set another MIDI track's input to that track ("Post FX").
+
+## AI Ideas (LM Studio)
+1. In LM Studio, load a chat model (e.g. `gemma-4-e4b`) and turn the **Model Server** on.
+2. In Vega Chords click **AI IDEAS**, type a vibe or tap a preset, then **ASK AI**.
+3. Click an idea to load it, then **PLAY** or **DRAG MIDI**.
+
+The server box defaults to `http://localhost:1234` (LM Studio on the same PC). On another PC, enter the server's address instead, e.g. its Tailscale IP: `http://100.73.136.115:1234` (turn on *Serve on Local Network* in LM Studio). The address is saved with your project.
 
 ## Building
 ```
