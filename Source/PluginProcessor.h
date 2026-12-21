@@ -6,7 +6,6 @@
 namespace vch
 {
 constexpr int kMaxSlots = 16;
-inline const juce::StringArray& patternNames() { static juce::StringArray a { "Sustain", "Quarters", "Eighths", "House Offbeats", "Syncopated 3-3-2", "Arp Up", "Arp Down", "Arp Up/Down" }; return a; }
 struct NoteEvent { double beat, len; int note, vel, ch; };
 struct RenderSettings
 {

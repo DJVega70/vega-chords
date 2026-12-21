@@ -17,7 +17,7 @@ Copy `Vega Productions Chords.vst3` to `C:\Program Files\Common Files\VST3\` (Wi
 - **Rhythm & feel:** sustain, house offbeats, syncopated 3-3-2, stabs and arpeggio patterns; gate, strum (up/down/alternate), humanized timing and velocity.
 - **Performance:** One-Finger mode (white keys = diatonic chords, black keys = colour chords); live chord naming of whatever you play; Detect Key from your playing.
 - **MIDI out:** separate chord and bass channels, host-tempo sync, **drag-and-drop MIDI export** and Save MIDI.
-- **AI Ideas:** describe a vibe ("soulful house, warm & uplifting") and a local AI model running in **LM Studio** answers with 4 progressions; click one to load it (key included). Nothing leaves your network.
+- **AI Ideas:** describe a vibe ("soulful house, warm & uplifting") and a local AI model running in **LM Studio** answers with 4 progressions; click one to load it (key and rhythm included — ask for "syncopated stabs", "offbeats", "pads" or "arps"). Nothing leaves your network.
 - **Built-in electric piano** so you hear chords without routing anything; user chord-set presets (`Documents/Vega Productions/Chords Presets`).
 
 ## Using it in FL Studio

@@ -120,6 +120,10 @@ void VegaChordsProcessor::applyIdea (const ai::Idea& idea)
         if (auto* kp = apvts.getParameter ("key")) kp->setValueNotifyingHost (kp->convertTo0to1 ((float) idea.key));
     if (idea.scale >= 0)
         if (auto* sp = apvts.getParameter ("scale")) sp->setValueNotifyingHost (sp->convertTo0to1 ((float) idea.scale));
+    if (idea.pattern >= 0)
+        if (auto* pp = apvts.getParameter ("pattern")) pp->setValueNotifyingHost (pp->convertTo0to1 ((float) idea.pattern));
+    if (idea.gate > 0)
+        if (auto* gp = apvts.getParameter ("gate")) gp->setValueNotifyingHost (gp->convertTo0to1 (idea.gate));
     const int n = std::min ((int) idea.chords.size(), kMaxSlots);
     const int beats = n > 8 ? 2 : 4;
     for (int i = 0; i < kMaxSlots; ++i) slots[(size_t) i].root.store (-1);

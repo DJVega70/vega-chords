@@ -16,7 +16,39 @@ struct Idea
     std::vector<Chord> chords;
     juce::StringArray symbols;       // what the model wrote, for display
     int key = -1, scale = -1;        // optional key suggestion
+    int pattern = -1;                // optional rhythm (index into patternNames)
+    float gate = -1.0f;              // optional note length, 10..100 %
 };
+
+// ---------------------------------------------------------------- rhythm
+/** "Syncopated 3-3-2", "syncopated stabs", "arp down" ... -> pattern index, or -1. */
+inline int parsePattern (const juce::String& text)
+{
+    const auto t = text.toLowerCase();
+    if (t.isEmpty()) return -1;
+    for (int i = 0; i < patternNames().size(); ++i) if (t.trim() == patternNames()[i].toLowerCase()) return i;
+    if (t.contains ("sync") || t.contains ("3-3-2") || t.contains ("332") || t.contains ("tresillo")) return 4;
+    if (t.contains ("offbeat") || t.contains ("off-beat") || t.contains ("off beat")) return 3;
+    if (t.contains ("arp")) return t.contains ("up/down") || t.contains ("up-down") || t.contains ("updown") ? 7 : (t.contains ("down") ? 6 : 5);
+    if (t.contains ("eighth") || t.contains ("8th")) return 2;
+    if (t.contains ("quarter") || t.contains ("four on the floor") || t.contains ("4/4 stab")) return 1;
+    if (t.contains ("sustain") || t.contains ("pad") || t.contains ("held") || t.contains ("whole note")) return 0;
+    return -1;
+}
+
+/** What the user's own words ask for ("deep house, syncopated stabs"): pattern + gate, -1 where they say nothing. */
+inline std::pair<int, float> rhythmFromRequest (const juce::String& request)
+{
+    const auto t = request.toLowerCase();
+    int pattern = parsePattern (t);
+    float gate = -1.0f;
+    const bool stabs = t.contains ("stab") || t.contains ("chop") || t.contains ("staccato") || t.contains ("punchy") || t.contains ("plucky");
+    if (stabs) { gate = 40.0f; if (pattern < 0) pattern = 4; }
+    else if (pattern == 4 || pattern == 3) gate = 55.0f;
+    else if (pattern == 0) gate = 95.0f;
+    else if (pattern >= 5) gate = 75.0f;
+    return { pattern, gate };
+}
 struct Result { std::vector<Idea> ideas; juce::String error; };
 
 inline juce::String defaultServer() { return "http://localhost:1234"; }
@@ -181,6 +213,8 @@ inline std::vector<Idea> parseIdeas (juce::String content)
                     if (ch.valid() && (int) idea.chords.size() < kMaxSlotsAi) { idea.chords.push_back (ch); idea.symbols.add (sym); }
                 }
             std::tie (idea.key, idea.scale) = parseKey (p["key"].toString());
+            idea.pattern = parsePattern (p["rhythm"].toString());
+            if (p["gate"].isDouble() || p["gate"].isInt()) idea.gate = juce::jlimit (10.0f, 100.0f, (float) (double) p["gate"]);
             if (idea.name.isEmpty()) idea.name = "Idea " + juce::String ((int) out.size() + 1);
             if (idea.chords.size() >= 2) out.push_back (std::move (idea));
         }
@@ -237,7 +271,10 @@ inline juce::String buildRequest (const juce::String& model, const juce::String&
     const juce::String system =
         "You are a music producer and harmony expert helping a DJ write chord progressions. "
         "Answer ONLY with JSON in this exact shape: "
-        "{\"progressions\":[{\"name\":\"short catchy name\",\"key\":\"A minor\",\"chords\":[\"Am9\",\"Dm9\",\"G13\",\"Cmaj9\"]}]}. "
+        "{\"progressions\":[{\"name\":\"short catchy name\",\"key\":\"A minor\",\"chords\":[\"Am9\",\"Dm9\",\"G13\",\"Cmaj9\"],\"rhythm\":\"Syncopated 3-3-2\",\"gate\":50}]}. "
+        "rhythm is how the chords are played, one of: " + patternNames().joinIntoString (", ") + ". "
+        "Use Syncopated 3-3-2 or House Offbeats for house stabs and grooves, Sustain for pads and ballads, Arp for flowing ideas. "
+        "gate is note length in percent: 35-55 for short stabs, 70-85 for grooves, 90-100 for held pads. "
         "Give 4 different progressions, each 4 to 8 chords. Write chords as standard symbols using only these types: "
         "major (C), m, dim, aug, sus2, sus4, maj7, m7, 7, m7b5, dim7, maj9, m9, 9, add9, m11, 13, 6, m6, 7sus4. No slash chords, no extra text.";
     const juce::String user =
@@ -260,8 +297,9 @@ inline juce::String buildRequest (const juce::String& model, const juce::String&
         req->setProperty ("response_format", juce::JSON::parse (R"({"type":"json_schema","json_schema":{"name":"chord_ideas","strict":true,"schema":{
             "type":"object","properties":{"progressions":{"type":"array","minItems":1,"maxItems":6,"items":{
               "type":"object","properties":{"name":{"type":"string"},"key":{"type":"string"},
-              "chords":{"type":"array","minItems":2,"maxItems":16,"items":{"type":"string"}}},
-              "required":["name","key","chords"]}}},"required":["progressions"]}}})"));
+              "chords":{"type":"array","minItems":2,"maxItems":16,"items":{"type":"string"}},
+              "rhythm":{"type":"string","enum":)" + juce::JSON::toString (juce::var (patternNames()), true) + R"(},"gate":{"type":"integer","minimum":10,"maximum":100}},
+              "required":["name","key","chords","rhythm","gate"]}}},"required":["progressions"]}}})"));
     return juce::JSON::toString (juce::var (req), true);
 }
 
@@ -280,7 +318,17 @@ inline Result askForIdeas (juce::String server, const juce::String& idea, int ke
         if (status == 0 && body.isEmpty()) { r.error = "Lost the connection to " + server + " while the AI was answering."; return r; }
         if (status >= 400) { r.error = "LM Studio returned error " + juce::String (status) + "."; continue; }
         r.ideas = parseIdeas (extractContent (body));
-        if (! r.ideas.empty()) { r.error.clear(); return r; }
+        if (! r.ideas.empty())
+        {
+            // what the user typed wins over the model's rhythm choice ("syncopated stabs" -> 3-3-2, short gate)
+            const auto [askedPattern, askedGate] = rhythmFromRequest (idea);
+            for (auto& i : r.ideas)
+            {
+                if (askedPattern >= 0) i.pattern = askedPattern;
+                if (askedGate >= 0) i.gate = askedGate;
+            }
+            r.error.clear(); return r;
+        }
         r.error = "The AI answered, but not with chords I could read. Try again or reword your idea.";
     }
     return r;

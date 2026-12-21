@@ -57,6 +57,15 @@ int main()
                    "AI plain-text list parsed: " + juce::String ((int) t2.size()) + " ideas");
             check (ai::looksLikeChord ("C#m7b5") && ai::looksLikeChord ("Bbmaj7/D") && ! ai::looksLikeChord ("Bass") && ! ai::looksLikeChord ("Emotional"), "AI strict chord tokens");
         }
+        {   // rhythm
+            check (ai::parsePattern ("Syncopated 3-3-2") == 4 && ai::parsePattern ("House Offbeats") == 3 && ai::parsePattern ("arp down") == 6 && ai::parsePattern ("") == -1, "AI rhythm names");
+            auto [rp, rg] = ai::rhythmFromRequest ("Deep house, syncopated stabs"); check (rp == 4 && rg == 40.0f, "AI rhythm from request: syncopated stabs");
+            auto [rp2, rg2] = ai::rhythmFromRequest ("neo-soul, jazzy"); check (rp2 == -1 && rg2 < 0, "AI rhythm: none asked");
+            auto ideas2 = ai::parseIdeas (R"({"progressions":[{"name":"Push","key":"A minor","chords":["Am9","Dm9","G13"],"rhythm":"House Offbeats","gate":45}]})");
+            check (ideas2.size() == 1 && ideas2[0].pattern == 3 && ideas2[0].gate == 45.0f, "AI JSON rhythm + gate read");
+            const auto req = juce::JSON::parse (ai::buildRequest ("gemma", "x", 0, 0, true));
+            check (req["response_format"]["json_schema"]["schema"]["properties"]["progressions"]["items"]["properties"]["rhythm"]["enum"].size() == 8, "AI schema lists the 8 rhythm patterns");
+        }
     }
 
     // ---- processor: transport playback
@@ -116,10 +125,12 @@ int main()
     }
     // ---- AI idea loads into the progression
     {
-        ai::Idea idea; idea.name = "t"; idea.key = 9; idea.scale = 1;
+        ai::Idea idea; idea.name = "t"; idea.key = 9; idea.scale = 1; idea.pattern = 4; idea.gate = 50.0f;
         for (auto* c : { "Am9", "Dm9", "G13", "Cmaj9", "Fmaj7" }) idea.chords.push_back (ai::parseChordSymbol (c));
         p.applyIdea (idea);
-        check (p.numSlots.load() == 5 && p.getSlot (2).name (9, 1) == "G13" && p.key() == 9 && p.scale() == 1, "AI idea loaded: 5 slots, key A minor");
+        check (p.numSlots.load() == 5 && p.getSlot (2).name (9, 1) == "G13" && p.key() == 9 && p.scale() == 1
+               && juce::roundToInt (p.apvts.getRawParameterValue ("pattern")->load()) == 4 && std::abs (p.apvts.getRawParameterValue ("gate")->load() - 50.0f) < 0.5f,
+               "AI idea loaded: 5 slots, key A minor, syncopated, 50% gate");
     }
     p.setPlayHead (nullptr);
     std::cout << (fails == 0 ? "ALL PASSED" : "FAILURES: " + std::to_string (fails)) << std::endl;

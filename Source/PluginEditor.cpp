@@ -210,7 +210,7 @@ public:
         askBtn.setColour (juce::TextButton::buttonColourId, VegaColours::accentDim);
         closeBtn.setButtonText ("CLOSE"); closeBtn.onClick = [this] { setVisible (false); };
         addAndMakeVisible (askBtn); addAndMakeVisible (closeBtn);
-        for (const char* v : { "Soulful house, warm & uplifting", "Deep house, dark & hypnotic", "Neo-soul, jazzy Sunday morning", "Gospel house, big church chords" })
+        for (const char* v : { "Soulful house, warm & uplifting", "Deep house, syncopated stabs", "Neo-soul, jazzy Sunday morning", "Gospel house, big church chords" })
         {
             auto b = std::make_unique<juce::TextButton> (v);
             b->onClick = [this, v] { prompt.setText (v, false); ask(); };
@@ -279,6 +279,7 @@ private:
             juce::String txt = idea.name.toUpperCase();
             if (idea.key >= 0) txt << "   (" << keyNames()[idea.key] << " " << scaleNames()[juce::jlimit (0, scaleNames().size() - 1, std::max (0, idea.scale))] << ")";
             txt << "      " << idea.symbols.joinIntoString (juce::String::fromUTF8 ("  \xc2\xb7  "));
+            if (idea.pattern >= 0) txt << "      [" << patternNames()[idea.pattern].toUpperCase() << (idea.gate > 0 ? ", " + juce::String (juce::roundToInt (idea.gate)) + "% GATE" : juce::String()) << "]";
             auto b = std::make_unique<juce::TextButton> (txt);
             b->setColour (juce::TextButton::buttonColourId, juce::Colour (0xff202020));
             b->onClick = [this, i]

@@ -30,6 +30,7 @@ inline const char* suffix (int q)
 inline bool isMinorish (int q) { return q == Min || q == Min7 || q == MinMaj7 || q == Min9 || q == MinAdd9 || q == Min11 || q == Min6; }
 inline bool isDim (int q) { return q == Dim || q == Dim7 || q == HalfDim7; }
 
+inline const juce::StringArray& patternNames() { static juce::StringArray a { "Sustain", "Quarters", "Eighths", "House Offbeats", "Syncopated 3-3-2", "Arp Up", "Arp Down", "Arp Up/Down" }; return a; }
 inline const juce::StringArray& keyNames() { static juce::StringArray a { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" }; return a; }
 inline const juce::StringArray& scaleNames() { static juce::StringArray a { "Major", "Minor", "Dorian", "Mixolydian", "Lydian", "Phrygian", "Harmonic Minor", "Melodic Minor" }; return a; }
 inline const std::array<int, 7>& scaleSteps (int s)
